@@ -20,6 +20,10 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
     model: llm?.model ?? "mock",
   }));
 
-  await app.register(chatRoutes, { chat, limiter });
+  await app.register(chatRoutes, {
+    chat,
+    limiter,
+    internalToken: config.internalApiToken ?? "",
+  });
   return app;
 }
