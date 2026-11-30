@@ -1,6 +1,7 @@
 export interface AppConfig {
   port: number;
   logLevel: string;
+  internalApiToken?: string;
   nvidiaApiKey: string;
   nimBaseUrl: string;
   nimModel: string;
@@ -13,6 +14,7 @@ export function loadConfig(): AppConfig {
   return {
     port: Number(process.env.PORT ?? 3002),
     logLevel: process.env.LOG_LEVEL ?? "info",
+    internalApiToken: process.env.INTERNAL_API_TOKEN ?? "",
     nvidiaApiKey: process.env.NVIDIA_API_KEY ?? "",
     nimBaseUrl: process.env.NIM_BASE_URL ?? "https://integrate.api.nvidia.com/v1",
     nimModel: process.env.NIM_MODEL ?? "meta/llama-3.1-70b-instruct",

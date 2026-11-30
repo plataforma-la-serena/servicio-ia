@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { PhoneRateLimiter } from "../lib/rate-limiter";
 import type { ChatService } from "../services/chat.service";
@@ -31,6 +32,19 @@ const chatSchema = z.object({
 export interface ChatRouteDeps {
   chat: ChatService;
   limiter: PhoneRateLimiter;
+  internalToken?: string;
+}
+
+function authorized(provided: string | string[] | undefined, expected: string): boolean {
+  if (!expected) {
+    return true;
+  }
+  if (typeof provided !== "string") {
+    return false;
+  }
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 export const chatRoutes: FastifyPluginAsync<ChatRouteDeps> = async (
@@ -38,6 +52,10 @@ export const chatRoutes: FastifyPluginAsync<ChatRouteDeps> = async (
   deps,
 ) => {
   app.post("/chat", async (request, reply) => {
+    if (!authorized(request.headers["x-service-token"], deps.internalToken ?? "")) {
+      return reply.code(401).send({ error: "No autorizado" });
+    }
+
     const parsed = chatSchema.safeParse(request.body);
 
     if (!parsed.success) {
