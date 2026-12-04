@@ -4,6 +4,16 @@ import { z } from "zod";
 import type { PhoneRateLimiter } from "../lib/rate-limiter";
 import type { ChatService } from "../services/chat.service";
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+const blockedRangeSchema = z.object({
+  startDate: isoDate,
+  endDate: isoDate,
+  type: z.enum(["booking", "block"]),
+  status: z.string().max(20).optional(),
+  reason: z.string().max(200).nullable().optional(),
+});
+
 const apartmentSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().min(1).max(160),
@@ -11,6 +21,11 @@ const apartmentSchema = z.object({
   pricePerNight: z.number().int().nonnegative(),
   capacity: z.number().int().positive(),
   features: z.array(z.string().max(120)).max(40),
+  images: z.array(z.string().max(500)).max(20).optional(),
+  coverIndex: z.number().int().nonnegative().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  blockedRanges: z.array(blockedRangeSchema).max(200).default([]),
 });
 
 const chatSchema = z.object({
@@ -23,10 +38,18 @@ const chatSchema = z.object({
         content: z.string().max(4000),
       }),
     )
-    .max(20)
+    .max(60)
     .default([]),
   apartments: z.array(apartmentSchema).max(50).default([]),
   source: z.enum(["text", "audio"]).optional().default("text"),
+  today: isoDate.optional(),
+  session: z
+    .object({
+      customerName: z.string().max(120).nullable().optional(),
+      wantsReservation: z.boolean().optional(),
+      wantsHuman: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 export interface ChatRouteDeps {

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../config";
 import type { ApartmentContext, ChatRequest } from "../types";
 import { ChatService } from "./chat.service";
+import type { LlmClient } from "./llm.service";
 
 const config: AppConfig = {
   port: 3002,
@@ -17,205 +18,234 @@ const config: AppConfig = {
 const apartments: ApartmentContext[] = [
   {
     id: "a1",
-    title: "Carlo Magno Piso 1",
-    description: "Departamento con cocina equipada y balcón.",
-    pricePerNight: 66000,
-    capacity: 5,
-    features: ["Wi-Fi", "Cocina equipada", "Balcón"],
+    title: "Dpto. Gladys Piso 3",
+    description: "Departamento con dos dormitorios y balcón.",
+    pricePerNight: 55000,
+    capacity: 4,
+    features: ["Wi-Fi", "Estacionamiento"],
+    images: ["/media/1"],
+    blockedRanges: [],
   },
   {
     id: "a2",
-    title: "Dto. Bernarda",
-    description: "Luminoso y con estacionamiento.",
-    pricePerNight: 60000,
-    capacity: 4,
-    features: ["Wi-Fi", "Estacionamiento"],
+    title: "Dpto. Edita Piso 1",
+    description: "Departamento con tres dormitorios.",
+    pricePerNight: 66000,
+    capacity: 5,
+    features: ["Wi-Fi"],
+    blockedRanges: [
+      {
+        startDate: "2026-12-31",
+        endDate: "2027-01-02",
+        type: "booking",
+        status: "CONFIRMED",
+      },
+    ],
   },
 ];
 
 function request(overrides: Partial<ChatRequest> = {}): ChatRequest {
   return {
-    message: "hola",
+    message: "del 30/12/26 al 3/1/27",
     phone: "+5492615555555",
     history: [],
     apartments,
     source: "text",
+    today: "2026-12-04",
     ...overrides,
   };
 }
 
-const chat = new ChatService(null, config);
+function fakeLlm(content: string): LlmClient & {
+  complete: ReturnType<typeof vi.fn>;
+} {
+  return {
+    model: "test",
+    complete: vi.fn().mockResolvedValue(content),
+  };
+}
 
 describe("ChatService.reply", () => {
-  it("saluda y comparte el catálogo", async () => {
+  it("usa el LLM como motor principal y no reescribe su respuesta", async () => {
+    const llm = fakeLlm("Sí, Gladys está libre esas fechas. Son 4 noches.");
+    const chat = new ChatService(llm, config);
     const result = await chat.reply(request());
-    expect(result.intent).toBe("greeting");
-    expect(result.reply).toContain(config.catalogUrl);
+
+    expect(llm.complete).toHaveBeenCalled();
+    expect(result.reply).toBe(
+      "Sí, Gladys está libre esas fechas. Son 4 noches.",
+    );
+    expect(result.reply).not.toContain(config.catalogUrl);
   });
 
-  it("pide confirmación antes de derivar a una persona", async () => {
+  it("manda al prompt la disponibilidad calculada y el historial", async () => {
+    const llm = fakeLlm("Respuesta");
+    const chat = new ChatService(llm, config);
+    const history = [
+      { role: "user" as const, content: "Hola, busco para 4 personas." },
+      { role: "assistant" as const, content: "¿Para qué fechas?" },
+    ];
+
+    await chat.reply(
+      request({
+        message: "del 30/12/26 al 3/1/27",
+        history,
+      }),
+    );
+
+    const [system, , passedHistory] = llm.complete.mock.calls[0];
+    expect(system).toContain("DISPONIBLE");
+    expect(system).toContain("OCUPADO");
+    expect(system).toContain("4 noches");
+    expect(passedHistory).toEqual(history);
+  });
+
+  it("quita la etiqueta de derivación y marca wantsHuman", async () => {
+    const llm = fakeLlm(
+      "Claro, una persona del equipo va a continuar la conversación.\n[[HANDOFF]]",
+    );
+    const chat = new ChatService(llm, config);
     const result = await chat.reply(
       request({ message: "quiero hablar con una persona" }),
     );
-    expect(result.wantsHuman).toBe(false);
-    expect(result.reply).toContain("¿Querés que le avise a una persona");
-  });
 
-  it("marca wantsHuman cuando el cliente confirma la derivación", async () => {
-    const result = await chat.reply(
-      request({
-        message: "sí",
-        history: [
-          {
-            role: "assistant",
-            content:
-              "Claro. ¿Querés que le avise a una persona del equipo para que te escriba por acá?",
-          },
-        ],
-      }),
-    );
+    expect(result.reply).not.toContain("[[HANDOFF]]");
     expect(result.wantsHuman).toBe(true);
+    expect(result.handoff).toBe(true);
   });
 
-  it("detecta intención de reserva y pide el nombre", async () => {
-    const result = await chat.reply(request({ message: "quiero reservar" }));
-    expect(result.wantsReservation).toBe(true);
-    expect(result.handoff).toBe(false);
-    expect(result.reply.toLowerCase()).toContain("nombre");
-  });
-
-  it("responde precios desde el catálogo sin inventar", async () => {
+  it("detecta el pedido de humano aunque el modelo no ponga la etiqueta", async () => {
+    const llm = fakeLlm("Te paso con el equipo.");
+    const chat = new ChatService(llm, config);
     const result = await chat.reply(
-      request({ message: "¿cuánto sale la noche?" }),
+      request({ message: "quiero hablar con una persona real" }),
     );
-    expect(result.reply).toContain("66.000");
-    expect(result.reply).toContain("Carlo Magno");
+
+    expect(result.wantsHuman).toBe(true);
+    expect(result.handoff).toBe(true);
   });
 
-  it("incluye el enlace del catálogo cuando piden departamentos", async () => {
-    const result = await chat.reply(
-      request({ message: "mostrame los departamentos" }),
-    );
-    expect(result.reply).toContain(config.catalogUrl);
-  });
-
-  it("no inventa políticas: deriva al equipo", async () => {
-    const result = await chat.reply(
-      request({ message: "¿cuánto es el depósito?" }),
-    );
-    expect(result.reply).toContain("El equipo lo confirma");
-  });
-
-  it("extrae el nombre explícito y deriva la reserva", async () => {
+  it("recuerda el nombre ya guardado en la sesión", async () => {
+    const llm = fakeLlm("Listo, Ana.");
+    const chat = new ChatService(llm, config);
     const result = await chat.reply(
       request({
-        message: "me llamo Juan Pérez",
-        history: [
-          {
-            role: "assistant",
-            content: "Para la reserva necesito tu nombre completo.",
-          },
-        ],
+        message: "¿y para 4 personas?",
+        session: { customerName: "Ana Díaz" },
       }),
     );
+
+    expect(result.customerName).toBe("Ana Díaz");
+    const [system] = llm.complete.mock.calls[0];
+    expect(system).toContain("Nombre del cliente: Ana Díaz");
+  });
+
+  it("extrae un nombre explícito sin cambiar la respuesta", async () => {
+    const llm = fakeLlm("Perfecto, te ayudo con la reserva.");
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(
+      request({ message: "me llamo Juan Pérez" }),
+    );
+
     expect(result.customerName).toBe("Juan Pérez");
+    expect(result.reply).toBe("Perfecto, te ayudo con la reserva.");
+  });
+
+  it("convierte el énfasis de Markdown al formato de WhatsApp", async () => {
+    const llm = fakeLlm("El total es **$220.000 CLP**.");
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(request());
+
+    expect(result.reply).toBe("El total es *$220.000 CLP*.");
+  });
+
+  it("marca la intención de reserva para avisar al equipo", async () => {
+    const llm = fakeLlm("Dale, contame las fechas.");
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(
+      request({ message: "quiero reservar para enero" }),
+    );
+
     expect(result.wantsReservation).toBe(true);
-    expect(result.handoff).toBe(true);
   });
 
-  it("pide confirmación del nombre cuando llega por audio", async () => {
-    const result = await chat.reply(
-      request({
-        message: "me llamo Ana Díaz",
-        source: "audio",
-        history: [
-          {
-            role: "assistant",
-            content: "Para la reserva necesito tu nombre completo.",
-          },
-        ],
-      }),
+  it("no convierte una pregunta ajena al negocio en un rechazo prefabricado", async () => {
+    const llm = fakeLlm(
+      "No soy bueno para los chistes, pero puedo ayudarte con el alquiler.",
     );
-    expect(result.customerName).toBe("Ana Díaz");
-    expect(result.reply).toContain("Escuché «Ana Díaz»");
-    expect(result.handoff).toBe(false);
-  });
-
-  it("confirma el nombre pendiente cuando el cliente dice que sí", async () => {
+    const chat = new ChatService(llm, config);
     const result = await chat.reply(
-      request({
-        message: "sí",
-        history: [
-          {
-            role: "assistant",
-            content:
-              "Escuché «Ana Diaz». ¿Está bien tu nombre? Si es correcto, decime «sí».",
-          },
-        ],
-      }),
+      request({ message: "contame un chiste" }),
     );
-    expect(result.customerName).toBe("Ana Diaz");
-    expect(result.handoff).toBe(true);
-  });
 
-  it("acepta la corrección del nombre pendiente", async () => {
-    const result = await chat.reply(
-      request({
-        message: "no, es Ana Díaz",
-        history: [
-          {
-            role: "assistant",
-            content: "Escuché «Ana Diaz». ¿Está bien tu nombre?",
-          },
-        ],
-      }),
-    );
-    expect(result.customerName).toBe("Ana Díaz");
-    expect(result.handoff).toBe(true);
-  });
-
-  it("vuelve a pedir el nombre si el cliente niega", async () => {
-    const result = await chat.reply(
-      request({
-        message: "no",
-        history: [
-          {
-            role: "assistant",
-            content: "Escuché «Ana Diaz». ¿Está bien tu nombre?",
-          },
-        ],
-      }),
-    );
-    expect(result.reply).toBe("Escribime tu nombre completo, por favor.");
-    expect(result.customerName).toBe("Ana Diaz");
-  });
-
-  it("clasifica temas ajenos al negocio", async () => {
-    const result = await chat.reply(
-      request({ message: "¿quién ganó el partido de fútbol?" }),
+    expect(result.reply).toBe(
+      "No soy bueno para los chistes, pero puedo ayudarte con el alquiler.",
     );
     expect(result.intent).toBe("off_topic");
   });
-});
 
-describe("ChatService con historial y LLM", () => {
-  it("no deja comas sueltas al quitar el saludo inicial", async () => {
-    const llm = {
-      model: "test",
-      complete: async () =>
-        "Hola, soy el asistente de Alquileres 4 Esquinas.\n¿En qué te puedo ayudar?",
-    };
-    const withLlm = new ChatService(llm, config);
-    const result = await withLlm.reply(
+  it("incluye los departamentos mencionados para poder enviar fotos", async () => {
+    const llm = fakeLlm("Te muestro el Gladys Piso 3.");
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(
+      request({ message: "mostrame fotos de Gladys" }),
+    );
+
+    expect(result.apartmentIds).toContain("a1");
+  });
+
+  it("reconoce el departamento por su nombre corto en el historial", async () => {
+    const llm = fakeLlm("Sí, tiene cocina.");
+    const chat = new ChatService(llm, config);
+
+    await chat.reply(
       request({
-        message: "contame algo",
+        message: "¿y tiene cocina?",
         history: [
-          { role: "user", content: "hola" },
-          { role: "assistant", content: "¡Hola! ¿En qué te ayudo?" },
+          { role: "user", content: "me interesa el de Gladys" },
+          {
+            role: "assistant",
+            content: "Gladys está a una cuadra de Av. del Mar.",
+          },
         ],
       }),
     );
-    expect(result.reply.startsWith("soy el asistente")).toBe(true);
-    expect(result.reply).not.toMatch(/^\s*[,.;:¡!]/);
+
+    const [system] = llm.complete.mock.calls[0];
+    expect(system).toContain("Departamento mencionado: Dpto. Gladys Piso 3");
+  });
+
+  it("responde con datos reales si el proveedor falla", async () => {
+    const llm: LlmClient = {
+      model: "test",
+      complete: vi.fn().mockRejectedValue(new Error("sin red")),
+    };
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(request());
+
+    expect(result.reply).toContain("Gladys");
+    expect(result.reply).toContain("220.000");
+  });
+
+  it("funciona sin proveedor configurado usando el catálogo", async () => {
+    const chat = new ChatService(null, config);
+    const result = await chat.reply(
+      request({ message: "del 30/12/26 al 3/1/27" }),
+    );
+
+    expect(result.reply).toContain("Gladys");
+    expect(result.reply).not.toContain("Edita");
+  });
+
+  it("pide fechas si no hay ninguna y no inventa disponibilidad", async () => {
+    const llm = fakeLlm("¿Para qué fechas lo buscás?");
+    const chat = new ChatService(llm, config);
+    const result = await chat.reply(
+      request({ message: "¿tienen algo disponible?" }),
+    );
+
+    const [system] = llm.complete.mock.calls[0];
+    expect(system).toContain("No se detectaron fechas completas");
+    expect(result.reply).toBe("¿Para qué fechas lo buscás?");
   });
 });

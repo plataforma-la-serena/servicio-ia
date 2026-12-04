@@ -5,6 +5,14 @@ export interface ChatTurn {
   content: string;
 }
 
+export interface BlockedRange {
+  startDate: string;
+  endDate: string;
+  type: "booking" | "block";
+  status?: string;
+  reason?: string | null;
+}
+
 export interface ApartmentContext {
   id: string;
   title: string;
@@ -13,6 +21,16 @@ export interface ApartmentContext {
   capacity: number;
   features: string[];
   images?: string[];
+  coverIndex?: number;
+  latitude?: number | null;
+  longitude?: number | null;
+  blockedRanges?: BlockedRange[];
+}
+
+export interface SessionContext {
+  customerName?: string | null;
+  wantsReservation?: boolean;
+  wantsHuman?: boolean;
 }
 
 export interface ChatRequest {
@@ -21,6 +39,8 @@ export interface ChatRequest {
   history: ChatTurn[];
   apartments: ApartmentContext[];
   source?: "text" | "audio";
+  today?: string;
+  session?: SessionContext;
 }
 
 export interface ChatResponse {

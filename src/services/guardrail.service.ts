@@ -32,6 +32,15 @@ const OFF_TOPIC_PATTERNS = [
   /\bprograma(r|cion)\b/,
 ];
 
+const HUMAN_REQUEST_PATTERNS = [
+  /(hablar|comunicar(me)?|pas(ar|ame)|deriv\w*|transferir(me)?)\s+(con|a)\s+(alguien|una persona|un humano|un asesor|un agente|una asesora|una agente|una persona real|el equipo)/,
+  /(quiero|necesito|prefiero)\s+(una persona|un humano|un asesor|un agente|hablar con alguien|atencion humana)/,
+  /(me )?atienda\s+(una|un)\s+(persona|humano|asesor|agente)/,
+  /(atencion|soporte|ayuda) humana/,
+  /\bpersona real\b/,
+  /\bhablar con (el|la) (duen[oa]|equipo|encargad[oa])\b/,
+];
+
 export function normalize(text: string): string {
   return text
     .normalize("NFD")
@@ -53,4 +62,15 @@ export function detectIntent(message: string): Intent {
     return "off_topic";
   }
   return "question";
+}
+
+export function isHumanRequest(message: string): boolean {
+  const text = normalize(message);
+  return HUMAN_REQUEST_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export function isAffirmative(message: string): boolean {
+  return /^(si|dale|ok|okay|de una|por favor|confirmo|claro|listo|obvio|perfecto|hacelo|hacelo ya)\b/.test(
+    normalize(message).trim(),
+  );
 }
